@@ -1,12 +1,3 @@
----
-title: Voice RAG Assistant
-emoji: 🎙️
-colorFrom: indigo
-colorTo: blue
-sdk: docker
-app_port: 7860
----
-
 # Voice Loop: a streaming STT → LLM → TTS voice assistant
 
 Talk to an LLM in your browser: speak, get a spoken answer, and interrupt it mid-sentence.

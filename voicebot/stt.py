@@ -278,7 +278,11 @@ def make_partial_transcriber() -> PartialTranscriber | None:
 
 
 def make_language_id() -> LanguageID | None:
-    if not settings.language_id_model or L.supported() == ["en"]:
+    if (
+        not settings.language_id_model
+        or settings.language_id_model.strip().lower() in ("0", "false", "no", "none", "off")
+        or L.supported() == ["en"]
+    ):
         return None
     return LanguageID(settings.language_id_model)
 
