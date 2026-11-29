@@ -75,7 +75,9 @@ class Settings:
     claude_effort: str = _env("CLAUDE_EFFORT", "low")  # low keeps voice turns snappy
     max_history_turns: int = int(_env("MAX_HISTORY_TURNS", "20"))
 
-    # --- TTS (Piper) ---
+    # --- TTS (Piper or browser Web Speech) ---
+    # Browser TTS avoids CPU-bound ONNX synthesis on low-vCPU hosts like Render free tier.
+    tts_provider: str = _env("TTS_PROVIDER", "browser" if os.environ.get("RENDER") else "piper")
     voice_dir: Path = ROOT / "models"  # per-language voices: see voicebot/lang.py
     tts_length_scale: float = float(_env("TTS_LENGTH_SCALE", "1.0"))
 

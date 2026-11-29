@@ -21,6 +21,7 @@ import asyncio
 import json
 import re
 import struct
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -35,7 +36,7 @@ from . import docs as docs_mod
 from .docs import ContextDoc
 from .llm import Conversation, LLMError
 from .stt import STTError
-from .tts import SentenceChunker
+from .tts import SentenceChunker, clean_for_speech
 from .vad import FRAME, SAMPLE_RATE, FrameBuffer, SileroVAD
 
 FRAME_MS = FRAME * 1000 / SAMPLE_RATE  # 32 ms
@@ -95,6 +96,7 @@ class _Turn:
     audio_s: float = 0.0
     full_text: str = ""
     play_started_at: float | None = None  # server clock, when client reported playback
+    heard_seq: int = -1  # highest chunk seq started by browser TTS
     finished: bool = False  # all audio generated and sent
     history_index: int | None = None  # index of this reply in conv.messages
 
@@ -116,6 +118,7 @@ class VoiceSession:
         self.conv = Conversation()
         self.last_lang = "en"  # hint for STT when language detection is unsure
         self.lang_pref = "auto"  # or a fixed language code chosen in the UI
+        self.tts_mode = settings.tts_provider if settings.tts_provider in ("piper", "browser") else "piper"
         self.scope = "general"  # "general" or "docs" (answer only from documents)
         self.docs_seen = engines.docs_version  # documents the current memory was built on
         self.lang_known = False  # has any turn established a language yet?
@@ -161,6 +164,7 @@ class VoiceSession:
             {
                 "type": "hello",
                 "tts_sample_rate": self.e.speaker.sample_rate,
+                "tts_provider": self.tts_mode,
                 "llm": getattr(self.e.llm, "model", self.e.llm.name),
                 "stt": self.e.transcriber.name,
                 "languages": [L.name(c) for c in self.e.speaker.languages],
@@ -197,6 +201,9 @@ class VoiceSession:
                 self.lang_pref = pref
                 if pref != "auto":
                     self.last_lang = pref
+            tts_mode = msg.get("tts_mode")
+            if tts_mode in ("piper", "browser"):
+                self.tts_mode = tts_mode
         elif kind == "ptt_start":
             if self.assistant_active:
                 await self._barge_in(reason="ptt")
@@ -219,6 +226,12 @@ class VoiceSession:
         elif kind == "playback_started":
             if self.turn and msg.get("turn") == self.turn.id:
                 self.turn.play_started_at = self.clock()
+        elif kind == "playback_chunk":
+            if self.turn and msg.get("turn") == self.turn.id:
+                try:
+                    self.turn.heard_seq = max(self.turn.heard_seq, int(msg.get("seq", -1)))
+                except (TypeError, ValueError):
+                    pass
         elif kind == "playback_done":
             if self.turn and msg.get("turn") == self.turn.id and self.turn.finished:
                 self.assistant_active = False
@@ -541,13 +554,34 @@ class VoiceSession:
             m["llm_total_ms"] = ms()
             await queue.put(None)
 
-        # 3) Chunks -> speech audio, streamed to the client
+        # 3) Chunks -> speech audio (Piper) or browser speech chunks
+        tts_mode = self.tts_mode
+        cancel_tts = threading.Event()
+
         async def consume() -> None:
             seq = 0
             tts_total = 0.0
             while (chunk := await queue.get()) is not None:
+                if tts_mode == "browser":
+                    clean = clean_for_speech(chunk)
+                    if not clean:
+                        continue
+                    if seq == 0:
+                        m["tts_first_ms"] = 0.0
+                        m["first_audio_ms"] = ms()
+                        await self._state("speaking")
+                    turn.chunks.append(_Chunk(clean, float(seq)))
+                    await self.send_json({
+                        "type": "speak_chunk",
+                        "turn": turn.id,
+                        "seq": seq,
+                        "text": clean,
+                        "lang": lang,
+                    })
+                    seq += 1
+                    continue
                 ts = self.clock()
-                pcm = await asyncio.to_thread(self.e.speaker.synthesize, chunk, lang)
+                pcm = await asyncio.to_thread(self.e.speaker.synthesize, chunk, lang, cancel_tts)
                 tts_total += self.clock() - ts
                 if pcm.size == 0:
                     continue
@@ -564,6 +598,7 @@ class VoiceSession:
         try:
             await asyncio.gather(produce(), consume())
         except asyncio.CancelledError:
+            cancel_tts.set()
             m["interrupted"] = True
             spoken = self._heard_text(turn)
             self.conv.add_assistant(spoken, interrupted=True)
@@ -601,6 +636,8 @@ class VoiceSession:
 
     def _heard_text(self, turn: _Turn) -> str:
         """Text of the chunks the user had started hearing when they cut in."""
+        if turn.heard_seq >= 0:
+            return " ".join(c.text for i, c in enumerate(turn.chunks) if i <= turn.heard_seq)
         if turn.play_started_at is None:
             return ""
         elapsed = self.clock() - turn.play_started_at

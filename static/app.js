@@ -13,6 +13,8 @@ const STAGE_SUB = {
   thinking: "Transcribing and preparing an answer", speaking: "Talk over me to interrupt",
 };
 const LANGS = ["auto", "en", "hi"];
+const TTS_MODES = ["browser", "piper"];
+const HAS_SPEECH_SYNTH = typeof window !== "undefined" && "speechSynthesis" in window;
 
 let ws = null;
 let mode = "continuous";
@@ -20,12 +22,26 @@ let language = "auto";
 try { const s = localStorage.getItem("voiceLoopLang"); if (LANGS.includes(s)) language = s; } catch {}
 let scope = "general";
 try { if (localStorage.getItem("voiceLoopScope") === "docs") scope = "docs"; } catch {}
+let savedTtsMode = null;
+try { const t = localStorage.getItem("voiceLoopTts"); if (TTS_MODES.includes(t)) savedTtsMode = t; } catch {}
+let ttsMode = savedTtsMode || (HAS_SPEECH_SYNTH ? "browser" : "piper");
 let ttsRate = 22050;
 let micCtx = null, micStream = null, micNode = null;
 let playCtx = null, analyser = null, analyserBuf = null;
 let micOn = false;
 let serverState = "offline";
 let micPeak = 0;
+let browserVoices = [];
+const activeUtterances = new Set();
+
+function refreshVoices() {
+  if (!HAS_SPEECH_SYNTH) return;
+  browserVoices = speechSynthesis.getVoices() || [];
+}
+if (HAS_SPEECH_SYNTH) {
+  refreshVoices();
+  speechSynthesis.addEventListener("voiceschanged", refreshVoices);
+}
 
 // ---- playback bookkeeping --------------------------------------------------
 let nextTime = 0;
@@ -43,7 +59,12 @@ function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => sendCtl({ type: "config", mode, language, scope });
+  ws.onopen = () => {
+    const cfg = { type: "config", mode, language, scope };
+    if (savedTtsMode) cfg.tts_mode = savedTtsMode;
+    else if (!HAS_SPEECH_SYNTH) cfg.tts_mode = "piper";
+    sendCtl(cfg);
+  };
   ws.onclose = () => { setState("offline"); toast("Disconnected — reconnecting…", true); setTimeout(connect, 1500); };
   ws.onmessage = (ev) => {
     if (typeof ev.data === "string") onControl(JSON.parse(ev.data));
@@ -56,7 +77,12 @@ function onControl(m) {
   switch (m.type) {
     case "hello":
       ttsRate = m.tts_sample_rate;
-      $("brand").title = `${m.stt} · ${m.llm} · Piper TTS`;
+      if (!savedTtsMode && TTS_MODES.includes(m.tts_provider)) {
+        ttsMode = HAS_SPEECH_SYNTH ? m.tts_provider : "piper";
+        if (ttsMode !== m.tts_provider) sendCtl({ type: "config", tts_mode: ttsMode });
+      }
+      if (typeof selectTtsPill === "function") selectTtsPill(ttsMode);
+      $("brand").title = `${m.stt} · ${m.llm} · ${ttsMode === "browser" ? "Browser TTS" : "Piper TTS"}`;
       refreshDocs(); break;
     case "state": setState(m.state); break;
     case "speech_end":
@@ -67,6 +93,7 @@ function onControl(m) {
     case "discarded": dropLive(); break;
     case "user_transcript": addUser(m.turn, m.text, m.lang_name); break;
     case "assistant_delta": appendBot(m.turn, m.text); break;
+    case "speak_chunk": onSpeakChunk(m); break;
     case "assistant_done": finishBot(m); break;
     case "barge_in": onBargeIn(m); break;
     case "metrics": onMetrics(m); break;
@@ -103,7 +130,7 @@ function onAudio(buf) {
   const src = playCtx.createBufferSource();
   src.buffer = ab;
   src.connect(analyser);
-  const startAt = Math.max(playCtx.currentTime + 0.02, nextTime);
+  const startAt = Math.max(playCtx.currentTime + 0.06, nextTime);
   src.start(startAt);
   nextTime = startAt + ab.duration;
 
@@ -127,6 +154,64 @@ function onAudio(buf) {
   }
 }
 
+function pickBrowserVoice(lang) {
+  if (!browserVoices.length) refreshVoices();
+  const target = lang === "hi" ? "hi" : "en";
+  const matching = browserVoices.filter((v) => (v.lang || "").toLowerCase().startsWith(target));
+  if (!matching.length) return null;
+  return (
+    matching.find((v) => /natural|google|neural|online/i.test(v.name)) ||
+    matching.find((v) => v.default) ||
+    matching[0]
+  );
+}
+
+function onSpeakChunk(m) {
+  if (m.turn <= flushedThrough) return;
+  const t = turnInfo(m.turn);
+  t.pending++;
+  if (!HAS_SPEECH_SYNTH) {
+    t.pending--;
+    maybePlaybackDone(m.turn);
+    return;
+  }
+  const u = new SpeechSynthesisUtterance(m.text);
+  u.lang = m.lang === "hi" ? "hi-IN" : "en-US";
+  const voice = pickBrowserVoice(m.lang);
+  if (voice) u.voice = voice;
+
+  let settled = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    activeUtterances.delete(u);
+    t.pending--;
+    maybePlaybackDone(m.turn);
+  };
+
+  u.onstart = () => {
+    if (m.turn <= flushedThrough) {
+      speechSynthesis.cancel();
+      settle();
+      return;
+    }
+    sendCtl({ type: "playback_chunk", turn: m.turn, seq: m.seq });
+    if (!t.firstAudio) {
+      t.firstAudio = true;
+      if (t.speechEndAt) {
+        t.perceived = Math.round(performance.now() - t.speechEndAt);
+        sendCtl({ type: "client_metrics", turn: m.turn, perceived_ms: t.perceived });
+        if (t.metrics) { renderTurnChip(m.turn); renderWaterfall(t.metrics, t); }
+      }
+      sendCtl({ type: "playback_started", turn: m.turn });
+    }
+  };
+  u.onend = settle;
+  u.onerror = settle;
+  activeUtterances.add(u);
+  speechSynthesis.speak(u);
+}
+
 function maybePlaybackDone(turn) {
   const t = turnInfo(turn);
   if (t.done && t.pending === 0 && turn > flushedThrough) sendCtl({ type: "playback_done", turn });
@@ -137,6 +222,10 @@ function flushPlayback(turn) {
   for (const s of sources) { try { s.src.onended = null; s.src.stop(); } catch {} }
   sources = [];
   nextTime = 0;
+  activeUtterances.clear();
+  if (HAS_SPEECH_SYNTH) {
+    try { speechSynthesis.cancel(); } catch {}
+  }
 }
 
 function onBargeIn(m) {
@@ -160,7 +249,7 @@ class Capture extends AudioWorkletProcessor {
     }
     this.pos -= ch.length;
     if (this.pos < 0) this.pos = 0;
-    if (this.out.length >= 512) {
+    if (this.out.length >= 1024) {
       const pcm = new Int16Array(this.out.length);
       for (let k = 0; k < this.out.length; k++) pcm[k] = Math.max(-1, Math.min(1, this.out[k])) * 32767;
       this.port.postMessage({ pcm: pcm.buffer, peak }, [pcm.buffer]);
@@ -209,10 +298,15 @@ function stopMic() {
 let level = 0;
 function animate() {
   let target = 0;
-  if (serverState === "speaking" && analyser) {
-    analyser.getFloatTimeDomainData(analyserBuf);
-    let s = 0; for (const v of analyserBuf) s += v * v;
-    target = Math.min(1, Math.sqrt(s / analyserBuf.length) * 5);
+  if (serverState === "speaking") {
+    if (sources.length && analyser) {
+      analyser.getFloatTimeDomainData(analyserBuf);
+      let s = 0; for (const v of analyserBuf) s += v * v;
+      target = Math.min(1, Math.sqrt(s / analyserBuf.length) * 5);
+    } else if (activeUtterances.size) {
+      const now = performance.now() / 1000;
+      target = 0.25 + 0.14 * Math.sin(now * 9.5) + 0.08 * Math.sin(now * 17.3);
+    }
   } else if (micOn) {
     target = Math.min(1, micPeak * 2.2);
   }
@@ -544,6 +638,20 @@ wirePills("langPills", "lang", (v, label) => {
   sendCtl({ type: "config", language });
   toast(v === "auto" ? "Language: auto-detect (English, Hindi)" : `Language set to ${label}`);
 })(language);
+
+const selectTtsPill = wirePills("ttsPills", "tts", (v) => {
+  if (v === "browser" && !HAS_SPEECH_SYNTH) {
+    toast("Browser speech synthesis is not supported here; using Piper", true);
+    selectTtsPill("piper");
+    return;
+  }
+  ttsMode = v;
+  savedTtsMode = v;
+  try { localStorage.setItem("voiceLoopTts", v); } catch {}
+  sendCtl({ type: "config", tts_mode: v });
+  toast(v === "browser" ? "Voice: Browser speech (fast)" : "Voice: Piper server TTS");
+});
+selectTtsPill(ttsMode);
 
 let pttDown = false;
 function pttStart() {

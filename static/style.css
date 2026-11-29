@@ -57,7 +57,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .status[data-state=live] .dot { background: var(--live); box-shadow: 0 0 10px var(--live); animation: blink 1.6s infinite; }
 @keyframes blink { 50% { opacity: .4; } }
 
-.pickers { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 22px; }
+.pickers { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 16px; }
 .picker { display: flex; align-items: center; gap: 8px; }
 .picker-label { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); font-weight: 700; }
 .pills { display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: rgba(2, 6, 23, .6); border: 1px solid var(--line); }
@@ -67,7 +67,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .pill.active { background: var(--grad); color: #03121c; box-shadow: 0 2px 12px rgba(34, 211, 238, .35); }
 .pill[data-scope=docs].active { background: linear-gradient(135deg, #fb923c, #f43f5e); color: #fff; box-shadow: 0 2px 12px rgba(244, 63, 94, .35); }
 .top-hint { margin: 0; color: var(--muted); font-size: 12.5px; text-align: right; white-space: nowrap; }
-@media (min-width: 1100px) {
+@media (min-width: 1260px) {
   .topbar { flex-wrap: nowrap; height: 62px; }
   .pickers { flex-wrap: nowrap; }
 }

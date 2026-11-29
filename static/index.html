@@ -48,6 +48,15 @@
         <button class="pill" data-lang="hi" role="radio" aria-checked="false">हिन्दी</button>
       </div>
     </div>
+    <div class="picker">
+      <span class="picker-label">Voice</span>
+      <div class="pills" id="ttsPills" role="radiogroup" aria-label="Speech output">
+        <button class="pill active" data-tts="browser" role="radio" aria-checked="true"
+          title="Instant browser speech (recommended on free cloud hosts)">Browser</button>
+        <button class="pill" data-tts="piper" role="radio" aria-checked="false"
+          title="Server neural TTS (Piper)">Piper</button>
+      </div>
+    </div>
   </div>
 
   <p class="top-hint" id="hint">Headphones give the cleanest interruptions.</p>

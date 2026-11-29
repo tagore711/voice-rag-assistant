@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
+from pathlib import Path
 
 import numpy as np
+import onnxruntime as ort
 from piper import PiperVoice
-from piper.config import SynthesisConfig
+from piper.config import PiperConfig, SynthesisConfig
 
 from . import lang as L
 from .config import settings
@@ -16,54 +19,89 @@ from .config import settings
 log = logging.getLogger("voicebot")
 
 
+def _load_piper_voice(path: Path) -> PiperVoice:
+    """Load Piper ONNX with single-thread session options to avoid container CPU thrashing."""
+    with open(path.with_suffix(".onnx.json"), "r", encoding="utf-8") as f:
+        config_dict = json.load(f)
+    opts = ort.SessionOptions()
+    opts.inter_op_num_threads = 1
+    opts.intra_op_num_threads = 1
+    opts.log_severity_level = 4
+    session = ort.InferenceSession(
+        str(path), providers=["CPUExecutionProvider"], sess_options=opts
+    )
+    return PiperVoice(config=PiperConfig.from_dict(config_dict), session=session)
+
+
 class Speaker:
     """Holds a Piper voice per supported language; output is resampled to one rate."""
 
-    def __init__(self):
+    def __init__(self, lazy: bool = False):
+        self._paths: dict[str, Path] = {}
         self.voices: dict[str, PiperVoice] = {}
+        self._rates: dict[str, int] = {}
         for code in L.supported():
             path = settings.voice_dir / L.voice_file(code)
-            if path.exists() and path.with_suffix(".onnx.json").exists():
-                self.voices[code] = PiperVoice.load(str(path))
+            cfg_path = path.with_suffix(".onnx.json")
+            if path.exists() and cfg_path.exists():
+                self._paths[code] = path
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    self._rates[code] = int(json.load(f).get("audio", {}).get("sample_rate", 22050))
             else:
                 log.warning("No Piper voice for %s at %s - that language will use English speech",
                             L.name(code), path.name)
-        if "en" not in self.voices:
-            if not self.voices:
-                raise FileNotFoundError(
-                    f"No Piper voices in {settings.voice_dir}. Run: python -m piper.download_voices "
-                    "--download-dir models en_US-lessac-medium")
-        self.default = "en" if "en" in self.voices else next(iter(self.voices))
-        self.sample_rate: int = self.voices[self.default].config.sample_rate
+        if not self._paths:
+            raise FileNotFoundError(
+                f"No Piper voices in {settings.voice_dir}. Run: python -m piper.download_voices "
+                "--download-dir models en_US-lessac-medium")
+        self.default = "en" if "en" in self._paths else next(iter(self._paths))
+        self.sample_rate: int = self._rates[self.default]
         self.syn_config = SynthesisConfig(length_scale=settings.tts_length_scale)
         self._lock = threading.Lock()
+        if not lazy:
+            for code in self._paths:
+                self._get_voice(code)
+
+    def _get_voice(self, code: str) -> PiperVoice:
+        if code not in self.voices:
+            self.voices[code] = _load_piper_voice(self._paths[code])
+        return self.voices[code]
 
     @property
     def languages(self) -> list[str]:
-        return list(self.voices)
+        return list(self._paths)
 
     def warmup(self) -> None:
-        for code in self.voices:
+        for code in self._paths:
             self.synthesize("OK.", code)
 
     def pick(self, text: str, lang: str | None) -> str:
         # The script wins (a Devanagari sentence needs the Hindi voice whatever was
         # detected); Latin-script text uses the turn's language if we have it.
         script = L.script_lang(text)
-        if script in self.voices:
+        if script in self._paths:
             return script
-        if lang == "en" and lang in self.voices:
+        if lang == "en" and lang in self._paths:
             return lang
         return self.default
 
-    def synthesize(self, text: str, lang: str | None = None) -> np.ndarray:
+    def synthesize(
+        self, text: str, lang: str | None = None, cancel_event: threading.Event | None = None
+    ) -> np.ndarray:
         """Return int16 mono PCM at self.sample_rate. Blocking."""
         text = clean_for_speech(text)
-        if not text:
+        if not text or (cancel_event and cancel_event.is_set()):
             return np.zeros(0, dtype=np.int16)
-        voice = self.voices[self.pick(text, lang)]
+        code = self.pick(text, lang)
         with self._lock:
-            chunks = [c.audio_int16_array for c in voice.synthesize(text, syn_config=self.syn_config)]
+            if cancel_event and cancel_event.is_set():
+                return np.zeros(0, dtype=np.int16)
+            voice = self._get_voice(code)
+            chunks = []
+            for c in voice.synthesize(text, syn_config=self.syn_config):
+                if cancel_event and cancel_event.is_set():
+                    return np.zeros(0, dtype=np.int16)
+                chunks.append(c.audio_int16_array)
         if not chunks:
             return np.zeros(0, dtype=np.int16)
         pcm = np.concatenate(chunks)
@@ -77,7 +115,7 @@ class Speaker:
 _MD = re.compile(r"[*_`#>|~]+")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _BULLET = re.compile(r"^\s*(?:[-•]|\d+[.)])\s+", re.MULTILINE)
-_UNICODE_PUNCT = str.maketrans({"‑": "-", "‐": "-", " ": " ", " ": " ", " ": " "})
+_UNICODE_PUNCT = str.maketrans({"\u2011": "-", "\u2010": "-", "\u00a0": " ", "\u202f": " ", "\u2009": " "})
 
 
 def clean_for_speech(text: str) -> str:

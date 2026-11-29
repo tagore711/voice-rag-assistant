@@ -44,9 +44,13 @@ def load_engines() -> Engines:
     if partial:
         partial.warmup()
         log.info("Live transcript preview: local whisper-%s", settings.partial_model)
-    tts = Speaker()
-    tts.warmup()
-    log.info("Piper voices: %s", ", ".join(L.name(c) for c in tts.languages))
+    tts = Speaker(lazy=(settings.tts_provider == "browser"))
+    if settings.tts_provider != "browser":
+        tts.warmup()
+        log.info("Piper voices: %s", ", ".join(L.name(c) for c in tts.languages))
+    else:
+        log.info("TTS: browser speech synthesis (Piper voices ready on demand: %s)",
+                 ", ".join(L.name(c) for c in tts.languages))
     llm = make_llm()
     docs = load_context_docs(settings.context_dir)
     if hasattr(llm, "warmup"):
