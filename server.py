@@ -13,7 +13,7 @@ import statistics
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -81,6 +81,22 @@ class DocIn(BaseModel):
     name: str
     text: str
     pages: int | None = None
+
+
+class TTSIn(BaseModel):
+    text: str
+    lang: str | None = None
+
+
+@app.post("/api/tts")
+async def synthesize_tts(req: TTSIn):
+    """On-demand Piper TTS fallback (used when a browser lacks a voice for a language like Telugu)."""
+    pcm = await asyncio.to_thread(engines.speaker.synthesize, req.text, req.lang)
+    return Response(
+        content=pcm.tobytes(),
+        media_type="application/octet-stream",
+        headers={"X-Sample-Rate": str(engines.speaker.sample_rate)},
+    )
 
 
 @app.get("/api/context")

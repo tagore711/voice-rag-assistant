@@ -43,6 +43,8 @@ class STTError(Exception):
 PROMPTS = {
     "hi": "नमस्ते। आज की मीटिंग में क्या discuss हुआ? India की टीम का captain कौन है? "
           "मुझे document में से बताओ।",
+    "te": "నమస్కారం. ఈ రోజు meeting లో ఏం discuss చేశాము? "
+          "నాకు document లో ఉన్నది చెప్పండి.",
 }
 
 

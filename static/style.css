@@ -67,7 +67,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .pill.active { background: var(--grad); color: #03121c; box-shadow: 0 2px 12px rgba(34, 211, 238, .35); }
 .pill[data-scope=docs].active { background: linear-gradient(135deg, #fb923c, #f43f5e); color: #fff; box-shadow: 0 2px 12px rgba(244, 63, 94, .35); }
 .top-hint { margin: 0; color: var(--muted); font-size: 12.5px; text-align: right; white-space: nowrap; }
-@media (min-width: 1260px) {
+@media (min-width: 1340px) {
   .topbar { flex-wrap: nowrap; height: 62px; }
   .pickers { flex-wrap: nowrap; }
 }

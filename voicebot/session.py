@@ -574,6 +574,7 @@ class VoiceSession:
                     clean = clean_for_speech(chunk)
                     if not clean:
                         continue
+                    chunk_lang = L.script_lang(clean) or lang
                     if seq == 0:
                         m["tts_first_ms"] = 0.0
                         m["first_audio_ms"] = ms()
@@ -584,7 +585,7 @@ class VoiceSession:
                         "turn": turn.id,
                         "seq": seq,
                         "text": clean,
-                        "lang": lang,
+                        "lang": chunk_lang,
                     })
                     seq += 1
                     continue

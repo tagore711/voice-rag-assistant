@@ -12,7 +12,7 @@ const STAGE_SUB = {
   listening: "Talk any time — I reply when you pause", hearing: "Keep going, I'll answer when you pause",
   thinking: "Transcribing and preparing an answer", speaking: "Talk over me to interrupt",
 };
-const LANGS = ["auto", "en", "hi"];
+const LANGS = ["auto", "en", "hi", "te"];
 const TTS_MODES = ["browser", "piper"];
 const HAS_SPEECH_SYNTH = typeof window !== "undefined" && "speechSynthesis" in window;
 
@@ -118,14 +118,12 @@ function ensurePlayCtx() {
   if (playCtx.state === "suspended") playCtx.resume();
 }
 
-function onAudio(buf) {
-  const turn = new DataView(buf).getUint32(0, true);
-  if (turn <= flushedThrough) return;
+function schedulePcmChunk(turn, pcm, sampleRate = ttsRate) {
+  if (turn <= flushedThrough || !pcm.length) return;
   ensurePlayCtx();
-  const pcm = new Int16Array(buf, 8);
   const f32 = new Float32Array(pcm.length);
   for (let i = 0; i < pcm.length; i++) f32[i] = pcm[i] / 32768;
-  const ab = playCtx.createBuffer(1, f32.length, ttsRate);
+  const ab = playCtx.createBuffer(1, f32.length, sampleRate);
   ab.copyToChannel(f32, 0);
   const src = playCtx.createBufferSource();
   src.buffer = ab;
@@ -154,11 +152,18 @@ function onAudio(buf) {
   }
 }
 
+function onAudio(buf) {
+  const turn = new DataView(buf).getUint32(0, true);
+  if (turn <= flushedThrough) return;
+  schedulePcmChunk(turn, new Int16Array(buf, 8));
+}
+
 let lastSpeechCancelAt = 0;
+let ttsFallbackChain = Promise.resolve();
 
 function pickBrowserVoice(lang) {
   if (!browserVoices.length) refreshVoices();
-  const target = lang === "hi" ? "hi" : "en";
+  const target = lang === "te" ? "te" : lang === "hi" ? "hi" : "en";
   const matching = browserVoices.filter((v) => (v.lang || "").toLowerCase().startsWith(target));
   if (!matching.length) return null;
   // Prefer local OS voices (v.localService) so speech starts in <50ms without cloud TTS stalls/drops.
@@ -166,23 +171,50 @@ function pickBrowserVoice(lang) {
   const pool = local.length ? local : matching;
   return (
     pool.find((v) => v.default) ||
-    pool.find((v) => /natural|david|zira|samantha|ravi|heera|kalpana/i.test(v.name)) ||
+    pool.find((v) => /natural|david|zira|samantha|ravi|heera|kalpana|shruti|mohan/i.test(v.name)) ||
     pool[0]
   );
 }
 
-function onSpeakChunk(m) {
-  if (m.turn <= flushedThrough) return;
+function fallbackServerTts(m) {
   const t = turnInfo(m.turn);
   t.pending++;
-  if (!HAS_SPEECH_SYNTH) {
-    t.pending--;
-    maybePlaybackDone(m.turn);
+  ttsFallbackChain = ttsFallbackChain.then(async () => {
+    try {
+      if (m.turn <= flushedThrough) return;
+      const r = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: m.text, lang: m.lang }),
+      });
+      if (!r.ok || m.turn <= flushedThrough) return;
+      const rate = Number(r.headers.get("X-Sample-Rate")) || ttsRate;
+      const buf = await r.arrayBuffer();
+      if (m.turn <= flushedThrough || !buf.byteLength) return;
+      sendCtl({ type: "playback_chunk", turn: m.turn, seq: m.seq });
+      schedulePcmChunk(m.turn, new Int16Array(buf), rate);
+    } catch {
+      // Ignore network errors on fallback so playback_done can still settle
+    } finally {
+      t.pending--;
+      maybePlaybackDone(m.turn);
+    }
+  });
+}
+
+function onSpeakChunk(m) {
+  if (m.turn <= flushedThrough) return;
+  const voice = HAS_SPEECH_SYNTH ? pickBrowserVoice(m.lang) : null;
+  // If the browser lacks a voice for a non-English language (common for Telugu on desktop),
+  // fall back automatically to Piper TTS for this chunk so it still speaks aloud.
+  if (!HAS_SPEECH_SYNTH || (m.lang && m.lang !== "en" && !voice)) {
+    fallbackServerTts(m);
     return;
   }
+  const t = turnInfo(m.turn);
+  t.pending++;
   const u = new SpeechSynthesisUtterance(m.text);
-  u.lang = m.lang === "hi" ? "hi-IN" : "en-US";
-  const voice = pickBrowserVoice(m.lang);
+  u.lang = m.lang === "te" ? "te-IN" : m.lang === "hi" ? "hi-IN" : "en-US";
   if (voice) u.voice = voice;
 
   let settled = false;
@@ -717,7 +749,7 @@ wirePills("langPills", "lang", (v, label) => {
   language = v;
   try { localStorage.setItem("voiceLoopLang", v); } catch {}
   sendCtl({ type: "config", language });
-  toast(v === "auto" ? "Language: auto-detect (English, Hindi)" : `Language set to ${label}`);
+  toast(v === "auto" ? "Language: auto-detect (English, Hindi, Telugu)" : `Language set to ${label}`);
 })(language);
 
 const selectTtsPill = wirePills("ttsPills", "tts", (v) => {
