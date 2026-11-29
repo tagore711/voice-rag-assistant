@@ -46,10 +46,11 @@ class Settings:
     short_utterance_s: float = float(_env("SHORT_UTTERANCE_S", "1.6"))
     # Local Whisper model used only to pick among the supported languages in auto
     # mode ("" disables it and falls back to Groq's own detection).
-    language_id_model: str = _env("LANGUAGE_ID_MODEL", "base")
+    # Render free tier has 512 MB RAM, so default these local Whisper models off on Render.
+    language_id_model: str = _env("LANGUAGE_ID_MODEL", "" if os.environ.get("RENDER") else "base")
     lid_start_s: float = float(_env("LID_START_S", "1.5"))  # run LID mid-utterance once this much speech is in
     # Live transcript while the user speaks (local model, refreshed this often).
-    partials: bool = _env("PARTIALS", "1") not in ("0", "false", "no")
+    partials: bool = _env("PARTIALS", "0" if os.environ.get("RENDER") else "1") not in ("0", "false", "no")
     partial_interval_ms: int = int(_env("PARTIAL_INTERVAL_MS", "700"))
     partial_model: str = _env("PARTIAL_MODEL", "base.en")
 

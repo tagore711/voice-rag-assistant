@@ -7,6 +7,7 @@ between calls, so speech probability is available with ~1 frame of delay.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,9 @@ CONTEXT = 64  # samples of left context the model expects
 
 
 def _default_model_path() -> Path:
+    spec = importlib.util.find_spec("faster_whisper")
+    if spec and spec.submodule_search_locations:
+        return Path(spec.submodule_search_locations[0]) / "assets" / "silero_vad_v6.onnx"
     import faster_whisper
 
     return Path(faster_whisper.__file__).parent / "assets" / "silero_vad_v6.onnx"
