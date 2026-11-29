@@ -176,13 +176,16 @@ class VoiceSession:
         await self._state("listening")
 
     async def feed_audio(self, pcm16: bytes) -> None:
-        for frame in self.framer.push(pcm16):
+        frames = self.framer.push(pcm16)
+        for i, frame in enumerate(frames):
             if self.mode == "ptt":
                 if self.ptt_active:
                     self.ptt_frames.append(frame)
                     self._maybe_partial(self.ptt_frames)
                 continue
             await self._vad_step(frame)
+            if i + 1 < len(frames):
+                await asyncio.sleep(0)
 
     async def handle_control(self, msg: dict) -> None:
         kind = msg.get("type")
@@ -273,9 +276,12 @@ class VoiceSession:
         self.preroll.clear()
 
     async def _vad_step(self, frame: np.ndarray) -> None:
-        p = self.vad(frame)
         if not self.in_speech:
             self.preroll.append(frame)
+            # Skip Silero ONNX inference on near-digital silence when idle to save CPU on low-vCPU hosts.
+            if self.speech_run == 0 and float(np.max(np.abs(frame))) < 0.002:
+                return
+            p = self.vad(frame)
             # While the assistant is talking, demand stronger, longer evidence so
             # residual echo or a cough doesn't cut it off.
             thr = settings.barge_in_threshold if self.assistant_active else settings.vad_start_threshold
@@ -291,6 +297,8 @@ class VoiceSession:
                     await self._barge_in(reason="voice", detect_ms=self.speech_run * FRAME_MS)
                 await self._state("hearing")
             return
+
+        p = self.vad(frame)
 
         self.speech_frames.append(frame)
         if self.silence_run == 0:  # no point refreshing during trailing silence
@@ -528,9 +536,12 @@ class VoiceSession:
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         parts: list[str] = []
 
+        tts_mode = self.tts_mode
+        cancel_tts = threading.Event()
+
         # 2) LLM tokens -> speakable chunks
         async def produce() -> None:
-            chunker = SentenceChunker()
+            chunker = SentenceChunker(first_soft_min=80, soft_min=220) if tts_mode == "browser" else SentenceChunker()
             try:
                 async for delta in self.e.llm.stream(messages, context, self.scope):
                     if "llm_ttft_ms" not in m:
@@ -555,9 +566,6 @@ class VoiceSession:
             await queue.put(None)
 
         # 3) Chunks -> speech audio (Piper) or browser speech chunks
-        tts_mode = self.tts_mode
-        cancel_tts = threading.Event()
-
         async def consume() -> None:
             seq = 0
             tts_total = 0.0

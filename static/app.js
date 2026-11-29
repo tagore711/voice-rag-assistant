@@ -154,15 +154,20 @@ function onAudio(buf) {
   }
 }
 
+let lastSpeechCancelAt = 0;
+
 function pickBrowserVoice(lang) {
   if (!browserVoices.length) refreshVoices();
   const target = lang === "hi" ? "hi" : "en";
   const matching = browserVoices.filter((v) => (v.lang || "").toLowerCase().startsWith(target));
   if (!matching.length) return null;
+  // Prefer local OS voices (v.localService) so speech starts in <50ms without cloud TTS stalls/drops.
+  const local = matching.filter((v) => v.localService);
+  const pool = local.length ? local : matching;
   return (
-    matching.find((v) => /natural|google|neural|online/i.test(v.name)) ||
-    matching.find((v) => v.default) ||
-    matching[0]
+    pool.find((v) => v.default) ||
+    pool.find((v) => /natural|david|zira|samantha|ravi|heera|kalpana/i.test(v.name)) ||
+    pool[0]
   );
 }
 
@@ -181,15 +186,25 @@ function onSpeakChunk(m) {
   if (voice) u.voice = voice;
 
   let settled = false;
+  let started = false;
+  let watchdog = null;
   const settle = () => {
     if (settled) return;
     settled = true;
+    clearTimeout(watchdog);
     activeUtterances.delete(u);
     t.pending--;
     maybePlaybackDone(m.turn);
   };
 
+  // Fallback watchdog in case the browser drops onstart/onend on queued utterances.
+  const estMs = Math.max(10000, m.text.length * 200);
+  watchdog = setTimeout(() => {
+    if (!settled && (!started || !speechSynthesis.speaking)) settle();
+  }, estMs);
+
   u.onstart = () => {
+    started = true;
     if (m.turn <= flushedThrough) {
       speechSynthesis.cancel();
       settle();
@@ -209,7 +224,15 @@ function onSpeakChunk(m) {
   u.onend = settle;
   u.onerror = settle;
   activeUtterances.add(u);
-  speechSynthesis.speak(u);
+  const sinceCancel = performance.now() - lastSpeechCancelAt;
+  if (sinceCancel < 60) {
+    setTimeout(() => {
+      if (m.turn > flushedThrough) speechSynthesis.speak(u);
+      else settle();
+    }, 60 - sinceCancel);
+  } else {
+    speechSynthesis.speak(u);
+  }
 }
 
 function maybePlaybackDone(turn) {
@@ -224,6 +247,7 @@ function flushPlayback(turn) {
   nextTime = 0;
   activeUtterances.clear();
   if (HAS_SPEECH_SYNTH) {
+    lastSpeechCancelAt = performance.now();
     try { speechSynthesis.cancel(); } catch {}
   }
 }
@@ -542,15 +566,72 @@ async function refreshDocs() {
   }
 }
 
+let pdfjsPromise = null;
+function loadPdfJs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4/build/pdf.min.mjs").then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4/build/pdf.worker.min.mjs";
+      return lib;
+    });
+  }
+  return pdfjsPromise;
+}
+
+async function extractPdfInBrowser(file) {
+  const pdfjs = await loadPdfJs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const doc = await pdfjs.getDocument({ data }).promise;
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    if (i === 1 || i % 20 === 0) toast(`Reading ${file.name} (page ${i}/${doc.numPages})…`);
+    const page = await doc.getPage(i);
+    const content = await page.getTextContent();
+    const text = content.items.map((it) => it.str).join(" ").replace(/\s+/g, " ").trim();
+    if (text) pages.push(`[page ${i}]\n${text}`);
+  }
+  const body = pages.join("\n\n");
+  if (body.length < 20) {
+    const err = new Error("No selectable text found - this looks like a scanned PDF (images only)");
+    err.directToast = true;
+    throw err;
+  }
+  if (body.length > 2_000_000) {
+    const err = new Error("Document too large (2 MB text limit)");
+    err.directToast = true;
+    throw err;
+  }
+  return { name: file.name, text: body, pages: doc.numPages };
+}
+
 async function uploadFiles(files) {
   const drop = $("drop");
   for (const f of files) {
     drop.classList.add("busy");
     toast(`Reading ${f.name}…`);
     try {
-      const r = await fetch(`/api/context/upload?name=${encodeURIComponent(f.name)}`, {
-        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f,
-      });
+      let r = null;
+      if (f.name.toLowerCase().endsWith(".pdf")) {
+        try {
+          const payload = await extractPdfInBrowser(f);
+          r = await fetch("/api/context", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+        } catch (pdfErr) {
+          if (pdfErr && pdfErr.directToast) {
+            toast(`${f.name}: ${pdfErr.message}`, true);
+            drop.classList.remove("busy");
+            continue;
+          }
+          // Fallback to server-side PyMuPDF extraction
+        }
+      }
+      if (!r) {
+        r = await fetch(`/api/context/upload?name=${encodeURIComponent(f.name)}`, {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f,
+        });
+      }
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
         toast(`${f.name}: ${err.detail || "upload failed"}`, true);

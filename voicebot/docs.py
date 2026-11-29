@@ -45,6 +45,34 @@ def extract(name: str, data: bytes) -> ContextDoc:
 
 
 def _extract_pdf(name: str, data: bytes) -> ContextDoc:
+    try:
+        import fitz  # PyMuPDF (C-speed extraction, ~20x faster than pypdf on low-CPU hosts)
+    except ImportError:
+        fitz = None
+
+    if fitz is not None:
+        try:
+            doc = fitz.open(stream=data, filetype="pdf")
+            try:
+                if doc.needs_pass and not doc.authenticate(""):
+                    raise ExtractError("This PDF is password-protected")
+                n_pages = len(doc)
+                pages = []
+                for i, page in enumerate(doc, 1):
+                    text = (page.get_text("text") or "").strip()
+                    if text:
+                        pages.append(f"[page {i}]\n{text}")
+            finally:
+                doc.close()
+        except ExtractError:
+            raise
+        except Exception as e:
+            raise ExtractError(f"Could not read the PDF ({e})") from e
+        body = "\n\n".join(pages)
+        if len(body) < 20:
+            raise ExtractError("No selectable text found - this looks like a scanned PDF (images only)")
+        return ContextDoc(name, body, pages=n_pages)
+
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 

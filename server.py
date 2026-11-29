@@ -80,6 +80,7 @@ async def index():
 class DocIn(BaseModel):
     name: str
     text: str
+    pages: int | None = None
 
 
 @app.get("/api/context")
@@ -113,7 +114,7 @@ async def add_context(doc: DocIn):
         raise HTTPException(400, "Document is empty")
     if len(doc.text) > 2_000_000:
         raise HTTPException(413, "Document too large (2 MB text limit)")
-    engines.set_docs([d for d in engines.docs if d.name != doc.name] + [ContextDoc(doc.name, doc.text)])
+    engines.set_docs([d for d in engines.docs if d.name != doc.name] + [ContextDoc(doc.name, doc.text, pages=doc.pages)])
     return await list_context()
 
 
