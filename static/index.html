@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="bg" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span></div>
+
+<!-- ============ Header ============ -->
+<header class="topbar">
+  <div class="brand" id="brand">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>
+    </span>
+    <span class="brand-name">VOICE ASSISTANT <span class="ver">v1.2.0</span></span>
+    <span class="status" id="status" data-state="offline"><span class="dot"></span><span id="statusText">Offline</span></span>
+    <span id="stack" hidden></span>
+  </div>
+
+  <div class="pickers">
+    <div class="picker">
+      <span class="picker-label">Mode</span>
+      <div class="pills" id="modePills" role="radiogroup" aria-label="Input mode">
+        <button class="pill active" data-mode="continuous" role="radio" aria-checked="true">Hands-free</button>
+        <button class="pill" data-mode="ptt" role="radio" aria-checked="false">Push-to-talk</button>
+      </div>
+    </div>
+    <div class="picker">
+      <span class="picker-label">Answers</span>
+      <div class="pills" id="scopePills" role="radiogroup" aria-label="Answer source">
+        <button class="pill active" data-scope="general" role="radio" aria-checked="true"
+          title="Answers from general knowledge">General</button>
+        <button class="pill" data-scope="docs" role="radio" aria-checked="false"
+          title="Answers only from your uploaded documents">Documents only</button>
+      </div>
+    </div>
+    <div class="picker">
+      <span class="picker-label">Language</span>
+      <div class="pills" id="langPills" role="radiogroup" aria-label="Spoken language">
+        <button class="pill active" data-lang="auto" role="radio" aria-checked="true">Auto</button>
+        <button class="pill" data-lang="en" role="radio" aria-checked="false">English</button>
+        <button class="pill" data-lang="hi" role="radio" aria-checked="false">हिन्दी</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="top-hint" id="hint">Headphones give the cleanest interruptions.</p>
+</header>
+
+<main class="layout">
+  <!-- ============ Left column ============ -->
+  <div class="col-main">
+    <!-- Compact voice control -->
+    <section class="card control">
+      <div class="control-left">
+        <div class="orb-wrap" id="orbWrap" data-state="offline">
+          <div class="ring r1"></div><div class="ring spin"></div>
+          <div class="orb"><div class="orb-core"></div></div>
+        </div>
+        <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="control-text">
+          <p class="stage-label" id="stageLabel">Tap the microphone to start</p>
+          <p class="stage-sub" id="stageSub">Talk over the assistant to interrupt it</p>
+        </div>
+      </div>
+
+      <div class="control-right">
+        <div class="mic-row">
+          <button id="resetBtn" class="icon-btn" title="Clear chat" aria-label="Clear chat">
+            <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          </button>
+          <button id="micBtn" class="mic-btn" aria-label="Start microphone">
+            <svg class="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            <svg class="i-stop" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button id="stopBtn" class="icon-btn" disabled title="Interrupt the assistant" aria-label="Interrupt">
+            <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+          </button>
+        </div>
+        <span class="mode-badge" id="modeBadge">Microphone off</span>
+        <button id="pttBtn" class="ptt" hidden>Hold to talk <kbd>Space</kbd></button>
+      </div>
+    </section>
+
+    <!-- Conversation -->
+    <section class="card convo">
+      <div class="card-head">
+        <h2>Conversation <span class="muted" id="turnCount">(0 turns)</span></h2>
+        <button id="clearChatBtn" class="text-btn" title="Clear the chat, the assistant's memory and the latency stats">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+          Clear chat
+        </button>
+      </div>
+      <div id="log" class="log" aria-live="polite">
+        <div class="empty" id="empty">
+          <p class="empty-title">Ask me anything</p>
+          <div class="suggest">
+            <span><b>General</b> “Explain how a rainbow forms.”</span>
+            <span><b>General</b> “भारत की सबसे लंबी नदी कौन सी है?”</span>
+            <span><b>Documents only</b> “What skills are listed in my resume?”</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- ============ Right column ============ -->
+  <aside class="col-side">
+    <!-- Documents -->
+    <section class="card docs-card">
+      <div class="card-head">
+        <h2>Documents <span class="muted" id="docCount"></span></h2>
+        <button id="clearDocsBtn" class="text-btn" hidden title="Remove all documents">Remove all</button>
+      </div>
+      <p class="scope-note" id="scopeNote" hidden>Documents-only mode: answers come only from the files listed here right now.</p>
+      <p class="scope-note general" id="generalNote" hidden>General mode: these files are not used. Switch Answers to “Documents only” to ask about them.</p>
+      <label class="drop" id="drop">
+        <input type="file" id="fileInput" accept=".pdf,.txt,.md,.vtt,.srt,.csv" multiple hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+        <span class="drop-text"><strong>Drop PDFs, text files, or click to browse</strong>
+          <small>PDF · TXT · MD · VTT · SRT, up to 25 MB</small></span>
+      </label>
+      <ul id="docs" class="docs"></ul>
+    </section>
+    <section class="card latency">
+      <div class="card-head"><h2>Latency <span class="muted">(Last Turn)</span></h2></div>
+      <div class="hero-metric">
+        <span class="hero-value" id="v2v">—</span>
+        <span class="hero-label">voice-to-voice<br><small>(your last word → its first word)</small></span>
+      </div>
+      <div id="waterfall" class="waterfall"><p class="hint">No turns yet.</p></div>
+      <dl id="headline" class="tiles"></dl>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>Session Metrics</h2></div>
+      <div class="table-wrap">
+        <table class="stats">
+          <thead><tr><th></th><th>p50</th><th>p90</th></tr></thead>
+          <tbody id="statsBody"><tr><td class="hint" colspan="3">No turns yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

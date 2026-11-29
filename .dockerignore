@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+models/
+logs/
+bench_output/
+.env
+.git/
+.gitignore
+Dockerfile
+.dockerignore
